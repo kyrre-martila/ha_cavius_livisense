@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -11,8 +13,12 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import ApiError, AuthError, LiviSenseClient
-from .const import DOMAIN, UPDATE_INTERVAL, FIRE_DETECTOR_MODELS
+from .const import DOMAIN, UPDATE_INTERVAL, FIRE_DETECTOR_MODELS, SUPPORTED_MODELS
+from .privacy import safe_identifier
 from .faults import FAULT_CODES, FaultEvidence
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _unwrap(response: dict[str, Any]) -> dict[str, Any]:
@@ -26,8 +32,9 @@ class LiviSenseCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     """Serialize REST snapshots and WebSocket state updates."""
 
     def __init__(self, hass: HomeAssistant, client: LiviSenseClient) -> None:
-        super().__init__(hass, logger=__import__("logging").getLogger(__name__), name=DOMAIN, update_interval=UPDATE_INTERVAL)
+        super().__init__(hass, logger=_LOGGER, name=DOMAIN, update_interval=UPDATE_INTERVAL)
         self.client = client
+        self._warned_models: set[str] = set()
         self._state_lock = asyncio.Lock()
         self.events: list[dict[str, Any]] = []
         self.flags: dict[str, dict[str, bool]] = {}
@@ -288,6 +295,7 @@ class LiviSenseCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # merges until the snapshot is ready; HA assigns it without yielding.
         async with self._state_lock:
             snapshot = await self._fetch_snapshot()
+            self._warn_unsupported_models(snapshot)
             now = datetime.now(timezone.utc)
             if self._last_alarm_fetch is None or now - self._last_alarm_fetch >= timedelta(seconds=90):
                 try:
@@ -361,6 +369,25 @@ class LiviSenseCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             for event in reversed(events):
                 self.faults.apply(hub_id, detectors, event, self._event_code(event),
                                   self._event_time(event))
+
+    def _warn_unsupported_models(self, snapshot: dict[str, dict[str, Any]]) -> None:
+        """Report unsupported model counts once per integration load."""
+        counts: Counter[str] = Counter()
+        for item in snapshot.values():
+            for device in item["hub"]["devices"]:
+                if not isinstance(device, dict) or device.get("model") in SUPPORTED_MODELS:
+                    continue
+                model = safe_identifier(device.get("model")) or "<missing model>"
+                counts[model] += 1
+        for model, count in counts.items():
+            if model in self._warned_models:
+                continue
+            _LOGGER.warning(
+                "Unsupported Cavius device model %s: %d device(s) ignored. "
+                "Please report the model identifier to the integration maintainer.",
+                model, count,
+            )
+            self._warned_models.add(model)
 
     def request_alarm_reconciliation(self) -> None:
         self._last_alarm_fetch = None

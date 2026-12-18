@@ -1,7 +1,6 @@
 """Privacy-limited discovery diagnostics from the coordinator's cached data."""
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -9,23 +8,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import SUPPORTED_MODELS
 
-_REDACTED = "**REDACTED**"
-# Conservative schema identifiers only. Numbers are excluded because serials,
-# UUIDs and opaque tokens cannot reliably be distinguished from model codes.
-_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z_-]{0,63}\Z")
-_SENSITIVE = re.compile(
-    r"serial|token|password|secret|email|address|credential|uuid|id$|name$", re.I
-)
-
-
-def _identifier(value: Any) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
-        return _REDACTED
-    if _SENSITIVE.search(value):
-        return _REDACTED
-    return value
+from .privacy import REDACTED as _REDACTED, safe_identifier as _identifier
 
 
 def _device_diagnostics(raw: Any) -> dict[str, Any]:
