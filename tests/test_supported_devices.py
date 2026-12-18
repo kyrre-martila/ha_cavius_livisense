@@ -20,7 +20,7 @@ def hub_data():
     return {"id": "hub", "name": "Home", "state": {"status": "online", "updatedAt": 100},
             "devices": [{"id": f"device-{i}", "name": f"Device {i}", "type": "CaviusGroup",
                          "model": model, "state": {"alarm": None, "updatedAt": 100}}
-                        for i, model in enumerate(["SMOKECAVIUS"] * 5 + ["HEATCAVIUS"] * 2
+                        for i, model in enumerate(["SMOKECAVIUS"] * 3 + ["SMOKECAVIUS_BLACK"] * 2 + ["HEATCAVIUS"] * 2
                                                   + ["REMOTECAVIUS", "UNKNOWN"])]}
 
 
@@ -47,13 +47,15 @@ async def test_entities_and_diagnostics(coordinator):
     by_id = {entity.unique_id: entity for entity in entities}
     expected = {f"device-{i}_{key}" for i in range(7)
                 for key in (("smoke" if i < 5 else "heat"), "battery", "signal", "trouble", "last_cloud_update")}
-    expected |= {"device-7_last_cloud_update", "hub_connectivity", "hub_websocket_connectivity",
+    expected |= {"device-7_last_cloud_update", "device-7_battery", "hub_connectivity", "hub_websocket_connectivity",
                  "hub_last_cloud_update", "hub_last_websocket_message"}
     expected |= {"hub_fire_drill_state", "hub_last_fire_drill"}
     expected |= {f"device-{i}_{key}" for i in range(7) for key in ("last_tested", "last_test_result")}
     assert set(by_id) == expected
     assert by_id["device-5_heat"].device_class == BinarySensorDeviceClass.HEAT
     assert by_id["device-0_smoke"].device_class == BinarySensorDeviceClass.SMOKE
+    assert by_id["device-3_smoke"].device_class == BinarySensorDeviceClass.SMOKE
+    assert by_id["device-4_smoke"].device_class == BinarySensorDeviceClass.SMOKE
     assert by_id["device-5_battery"].device_class == BinarySensorDeviceClass.BATTERY
     assert by_id["device-5_trouble"].device_class == BinarySensorDeviceClass.PROBLEM
     assert by_id["device-7_last_cloud_update"].device_class == SensorDeviceClass.TIMESTAMP
@@ -173,7 +175,9 @@ async def test_real_ha_registry_reload_and_stable_ids(hass, code, alarm_state):
         assert hass.states.get(before["device-5_heat"]).state == alarm_state
         assert hass.states.get(before["device-0_last_tested"]).state == "unknown"
         assert hass.states.get(before["hub_fire_drill_state"]).state == "unknown"
-        assert len(before) == 56
+        assert len(before) == 57
+        assert hass.states.get(before["device-3_smoke"]).state == alarm_state
+        assert hass.states.get(before["device-4_smoke"]).state == alarm_state
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         assert {e.unique_id: e.entity_id for e in er.async_entries_for_config_entry(entities, entry.entry_id)} == before
@@ -208,3 +212,73 @@ async def test_heat_delayed_rest_clear_and_new_alarm(coordinator):
     assert coordinator.alarm_state("hub", "device-5") is True
     assert not binary_sensor.DetectorFlag(coordinator, "hub", "device-5", "heat").available
 
+
+async def test_black_smoke_alarm_and_fault_routing(coordinator):
+    coordinator.client.unacknowledged_alarms.return_value = [
+        event(1110, "device-3"),
+    ]
+    await coordinator.async_refresh()
+    assert coordinator.alarm_state("hub", "device-3") is True
+    assert coordinator.alarm_state("hub", "device-4") is False
+    assert coordinator.alarm_state("hub", "device-0") is False
+    await coordinator.async_apply_message("hub:event", event(1659, "device-3"))
+    assert coordinator.alarm_state("hub", "device-3") is False
+    await coordinator.async_apply_message("hub:event", event(1110, "device-4"))
+    assert coordinator.alarm_state("hub", "device-4") is True
+    assert coordinator.alarm_state("hub", "device-3") is False
+    await coordinator.async_apply_message("hub:event", event(1384, "device-4"))
+    assert coordinator.faults.value("hub", "device-4", "battery") is True
+    assert coordinator.faults.value("hub", "device-3", "battery") is None
+
+
+async def test_unsupported_model_warnings(coordinator, caplog):
+    import logging
+
+    first = hub_data()
+    second = {"id": "second", "state": {"status": "online"}, "devices": [
+        {"model": "UNKNOWN", "id": "private-device", "serialNo": "private-serial"},
+        {"model": "alice@example.com", "name": "Private room"},
+        {"model": ["private-token"]}, {"model": None},
+    ]}
+    coordinator.client.profile.return_value = {"hubIds": ["hub", "second"]}
+    coordinator.client.hub.side_effect = lambda hub_id: {"hub": first, "second": second}[hub_id]
+    logger = "custom_components.cavius_livisense.coordinator"
+    def warnings():
+        return [r.getMessage() for r in caplog.records if r.name == logger
+                and r.levelno == logging.WARNING and "Unsupported Cavius" in r.getMessage()]
+
+    with caplog.at_level(logging.WARNING, logger=logger):
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success
+        assert any("UNKNOWN: 2 device(s)" in message for message in warnings())
+        assert any("**REDACTED**: 2 device(s)" in message for message in warnings())
+        assert any("<missing model>: 1 device(s)" in message for message in warnings())
+        assert len(warnings()) == 3
+        assert not any(secret in caplog.text for secret in (
+            "private-device", "private-serial", "alice@example.com", "Private room", "private-token",
+            "SMOKECAVIUS_BLACK",
+        ))
+        await coordinator.async_refresh()
+        assert len(warnings()) == 3
+        second["devices"].append({"model": "NEW_MODEL", "id": "new"})
+        await coordinator.async_refresh()
+        assert len(warnings()) == 4
+        assert "NEW_MODEL: 1 device(s)" in warnings()[-1]
+        assert coordinator._detectors("second") == set()
+
+@pytest.mark.parametrize("device_id", ["device-0", "device-3", "device-5", "device-7"])
+async def test_explicit_cloud_battery_warning(coordinator, device_id):
+    """Preserve the existing explicit warning behavior for each supported kind."""
+    await coordinator.async_refresh()
+    flag = binary_sensor.DetectorFlag(coordinator, "hub", device_id, "battery")
+    assert flag.available
+    assert flag.is_on is None
+    if device_id != "device-7":
+        await coordinator.async_apply_message("hub:event", event(1384, device_id))
+        assert flag.is_on is True
+    for warning, expected in [("lowBattery", True), (None, False), ("otherWarning", None)]:
+        await coordinator.async_apply_message("device:state", {
+            "hub": {"id": "hub"}, "device": {"id": device_id},
+            "state": {"warning": warning},
+        })
+        assert flag.is_on is expected

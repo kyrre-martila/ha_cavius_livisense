@@ -17,7 +17,7 @@ For manual installation, copy `custom_components/cavius_livisense` to your Home 
 
 Enter your Cavius Alarm account email and password in the Home Assistant UI. The integration validates them with the LiviSense login API. Each account can be configured once. If credentials expire or change, Home Assistant requests reauthentication.
 
-The integration discovers all hub IDs returned by the account profile and supported devices reported by each hub: `SMOKECAVIUS` smoke detectors, `HEATCAVIUS` heat detectors and `REMOTECAVIUS` Smart Remotes. Each appears as a separate device linked to its hub. Unknown models are ignored.
+The integration discovers all hub IDs returned by the account profile and supported devices reported by each hub: `SMOKECAVIUS` and `SMOKECAVIUS_BLACK` smoke detectors, `HEATCAVIUS` heat detectors and `REMOTECAVIUS` Smart Remotes. Each appears as a separate device linked to its hub. Unknown models are ignored and reported in the Home Assistant log once per model per integration load, with the count at first discovery. Potentially sensitive model values are redacted.
 
 ## Current entities
 
@@ -32,11 +32,11 @@ Smoke and heat detectors also have:
 
 - **Smoke alarm** (smoke detectors) or **Heat alarm** (heat detectors): active for a non-null detector alarm state (except an object carrying an explicit documented drill code), a documented fire REST event (1110/1111), or a fire WebSocket event. Hub-level events with no device ID flag all smoke and heat detectors on that hub. A device-specific event affects only that detector. Documented clear events clear the WebSocket flag; an absent REST event does not clear a WebSocket fire alarm. Unknown is shown until enough cloud data establishes a clear state.
 - **Last tested** and **Last test result:** cloud-reported diagnostic fields, when provided.
-- **Battery low:** detector event 1384 sets low; 3384 clears it. Unknown until reliable evidence is available. Battery percentage and the meaning of non-null warning fields are unverified.
+- **Battery low:** an explicit cloud warning of `lowBattery` indicates low battery; an explicitly null warning indicates no low-battery warning. Other warnings are unknown. When the warning field is absent, detector events 1384/3384 provide fallback evidence. Battery percentage remains unverified.
 - **Signal loss:** detector event 1381 sets loss; 3381 clears it. Missing or null signal strength does not mean a healthy connection.
 - **Sensor trouble:** detector events 1380/1389 latch trouble. No recovery is documented; tests, battery recovery and guessed 3xxx codes never clear it. RF jamming (1344) has no verified detector scope and does not set detector trouble.
 
-Smart Remotes expose only **Last cloud update**, when available. Cloud button press delivery and the meaning of remote battery/signal values are not confirmed, so no buttons, alarm or battery/signal entities are created.
+Smart Remotes expose **Last cloud update** and **Battery low** (from the explicit cloud warning). No buttons, alarm or signal entities are created.
 
 Acknowledgement (9411) is not an alarm clear. Drill, acknowledgement, classification and other documented non-fire event codes do not establish fire during REST recovery. Unknown or missing REST event codes produce an unknown alarm state for their targets unless independent fire evidence is present. Recovered REST fire events remain active after acknowledgement removes them from the endpoint, until an actual clear event is received. Codes 9412/9413 classify an alarm and do not clear it. Existing hush/clear handling uses 1659/9421/9422. Reloading while an actual alarm remains active can still cause an unavailable-to-on transition and trigger Home Assistant automations; account for this in safety-related automation design.
 

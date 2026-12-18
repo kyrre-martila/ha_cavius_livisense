@@ -25,9 +25,10 @@ def coordinator(hass, freezer):
     freezer.move_to(NOW)
     client = MagicMock()
     client.profile = AsyncMock(return_value={"hubIds": ["hub"]})
+    # Leave warning absent so these tests exercise the event-evidence fallback.
     client.hub = AsyncMock(return_value={"id": "hub", "state": {"status": "online"}, "devices": [
         {"id": "heat", "model": "HEATCAVIUS", "state": {
-            "batteryLevel": None, "warning": None, "signalStrength": None, "alarm": None}},
+            "batteryLevel": None, "signalStrength": None, "alarm": None}},
         {"id": "smoke", "model": "SMOKECAVIUS", "state": {}},
         {"id": "remote", "model": "REMOTECAVIUS", "state": {}},
     ]})
@@ -210,7 +211,7 @@ async def test_null_fields_and_failed_optional_recovery(coordinator):
     assert status(coordinator) is None
     await coordinator.async_apply_message("hub:event", detector_event(1384))
     await coordinator.async_apply_message("device:state", {"hub": {"id": "hub"},
-        "device": {"id": "heat"}, "state": {"warning": None, "batteryLevel": 100, "signalStrength": 50}})
+        "device": {"id": "heat"}, "state": {"batteryLevel": 100, "signalStrength": 50}})
     assert status(coordinator) is True
     assert status(coordinator, "signal") is None
     coordinator.last_update_success = False
